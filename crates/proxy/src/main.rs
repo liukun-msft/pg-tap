@@ -1,14 +1,18 @@
+use std::process::ExitCode;
+
 use clap::Parser;
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
+use pg_tap::analyzer::{analyze_jsonl_file, evaluate_gates, format_report_text};
 use pg_tap::cli::{Cli, Command};
 use pg_tap::event::EventBus;
 use pg_tap::logger::run_console_logger;
 use pg_tap::proxy::ProxyServer;
+use pg_tap::recorder::{run_jsonl_recorder, JsonlRecorder};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
@@ -17,17 +21,71 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = Cli::parse();
-    let args = match cli.command {
-        Some(Command::Proxy(a)) => a,
-        None => cli.proxy_args,
+    match cli.command {
+        Some(Command::Analyze(args)) => run_analyze(args),
+        Some(Command::Proxy(args)) => run_proxy(args).await,
+        None => run_proxy(cli.proxy_args).await,
+    }
+}
+
+fn run_analyze(args: pg_tap::cli::AnalyzeArgs) -> ExitCode {
+    let report = match analyze_jsonl_file(&args.path, args.top, args.sort.into()) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("error: failed to analyze '{}': {err}", args.path);
+            return ExitCode::from(1);
+        }
     };
 
+    if args.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(err) => {
+                eprintln!("error: failed to serialize report: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        print!("{}", format_report_text(&report));
+    }
+
+    let gates = evaluate_gates(&report, &args.gate_options());
+    if !gates.passed() {
+        for failure in &gates.failures {
+            eprintln!("{failure}");
+        }
+        return ExitCode::from(2);
+    }
+
+    ExitCode::SUCCESS
+}
+
+async fn run_proxy(args: pg_tap::cli::ProxyArgs) -> ExitCode {
+    let record_path = args.record.clone();
     let config = args.into_proxy_config();
     let bus = EventBus::default();
-    let server = ProxyServer::bind(config.clone(), bus.clone()).await?;
+
+    let recorder_handle = match &record_path {
+        Some(path) => match JsonlRecorder::create(path) {
+            Ok(rec) => Some(tokio::spawn(run_jsonl_recorder(rec, bus.subscribe()))),
+            Err(err) => {
+                eprintln!("error: failed to create recording file '{path}': {err}");
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
+
+    let server = match ProxyServer::bind(config.clone(), bus.clone()).await {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: failed to start proxy: {err}");
+            return ExitCode::from(1);
+        }
+    };
 
     println!(
-        "pg-tap listening on {} -> upstream {} (slow >= {}ms, N+1 >= {} in {}ms{})",
+        "pg-tap listening on {} -> upstream {} (slow >= {}ms, N+1 >= {} in {}ms{}{}{}{})",
         server.local_addr(),
         config.upstream,
         config.diagnostics.slow_ms,
@@ -35,6 +93,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.diagnostics.n_plus_one_window_ms,
         if config.diagnostics.redact {
             ", redact=ON"
+        } else {
+            ""
+        },
+        if let Some(p) = &record_path {
+            format!(", record={p}")
+        } else {
+            String::new()
+        },
+        if config.fault.is_enabled() {
+            format!(
+                ", fault(delay={:?}, err_rate={:.0}%)",
+                config.fault.delay,
+                config.fault.error_rate * 100.0
+            )
+        } else {
+            String::new()
+        },
+        if config.tls.client_cert.is_some() || config.tls.upstream_tls {
+            ", tls=ON"
         } else {
             ""
         }
@@ -49,9 +126,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    server.run(shutdown_rx).await?;
+    if let Err(err) = server.run(shutdown_rx).await {
+        eprintln!("error: proxy stopped with error: {err}");
+        return ExitCode::from(1);
+    }
+
     drop(bus);
     let _ = logger_handle.await;
+    if let Some(h) = recorder_handle {
+        let _ = h.await;
+    }
 
-    Ok(())
+    ExitCode::SUCCESS
 }

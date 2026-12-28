@@ -1,7 +1,11 @@
+pub mod analyzer;
 pub mod cli;
 pub mod diagnostics;
 pub mod event;
+pub mod fault;
 pub mod logger;
 pub mod proxy;
+pub mod recorder;
 pub mod sql_utils;
 pub mod tap;
+pub mod tls;

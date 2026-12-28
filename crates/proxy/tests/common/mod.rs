@@ -9,9 +9,10 @@ use pgwire_codec::{
     FieldDescription, FormatCode, FrontendDecoder, FrontendFrame, FrontendMessage, StartupFrame,
     TransactionStatus,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio_rustls::TlsAcceptor;
 
 /// Lightweight in-process Mock PostgreSQL v3.0 server for zero-Docker E2E testing with `tokio-postgres`.
 pub struct MockPgServer {
@@ -21,6 +22,15 @@ pub struct MockPgServer {
 
 impl MockPgServer {
     pub async fn start() -> io::Result<Self> {
+        Self::start_inner(None).await
+    }
+
+    #[allow(dead_code)]
+    pub async fn start_with_tls(acceptor: TlsAcceptor) -> io::Result<Self> {
+        Self::start_inner(Some(acceptor)).await
+    }
+
+    async fn start_inner(tls_acceptor: Option<TlsAcceptor>) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -35,8 +45,9 @@ impl MockPgServer {
                     }
                     res = listener.accept() => {
                         let Ok((stream, _)) = res else { break };
+                        let acceptor = tls_acceptor.clone();
                         tokio::spawn(async move {
-                            let _ = serve_pg_conn(stream).await;
+                            let _ = accept_and_serve(stream, acceptor).await;
                         });
                     }
                 }
@@ -69,9 +80,33 @@ struct Portal {
     result_formats: Vec<FormatCode>,
 }
 
-async fn serve_pg_conn(mut stream: TcpStream) -> io::Result<()> {
+async fn accept_and_serve(
+    mut stream: TcpStream,
+    tls_acceptor: Option<TlsAcceptor>,
+) -> io::Result<()> {
+    if let Some(acceptor) = tls_acceptor {
+        let mut head = [0u8; 8];
+        stream.read_exact(&mut head).await?;
+        let len = i32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+        let code = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+        if len == 8 && code == pgwire_codec::SSL_REQUEST_CODE {
+            stream.write_all(b"S").await?;
+            stream.flush().await?;
+            let tls_stream = acceptor.accept(stream).await?;
+            return serve_pg_conn(tls_stream, BytesMut::new()).await;
+        }
+        let mut initial = BytesMut::with_capacity(64);
+        initial.extend_from_slice(&head);
+        return serve_pg_conn(stream, initial).await;
+    }
+    serve_pg_conn(stream, BytesMut::new()).await
+}
+
+async fn serve_pg_conn<S>(mut stream: S, mut rx: BytesMut) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut decoder = FrontendDecoder::default();
-    let mut rx = BytesMut::with_capacity(4096);
     let mut out = BytesMut::with_capacity(4096);
     let mut tx_status = TransactionStatus::Idle;
     let mut statements: HashMap<String, Stmt> = HashMap::new();
@@ -79,11 +114,13 @@ async fn serve_pg_conn(mut stream: TcpStream) -> io::Result<()> {
     let mut tmp = [0u8; 4096];
 
     loop {
-        let n = stream.read(&mut tmp).await?;
-        if n == 0 {
-            break;
+        if rx.is_empty() {
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                break;
+            }
+            rx.extend_from_slice(&tmp[..n]);
         }
-        rx.extend_from_slice(&tmp[..n]);
 
         while let Ok(Some(frame)) = decoder.decode(&mut rx) {
             match frame {
@@ -239,6 +276,15 @@ async fn serve_pg_conn(mut stream: TcpStream) -> io::Result<()> {
                     _ => {}
                 },
             }
+        }
+
+        if !rx.is_empty() {
+            // Incomplete frame; read more bytes.
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                break;
+            }
+            rx.extend_from_slice(&tmp[..n]);
         }
     }
 

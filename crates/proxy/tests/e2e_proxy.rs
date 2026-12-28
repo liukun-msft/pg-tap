@@ -23,6 +23,7 @@ async fn start_proxy(
             listen: "127.0.0.1:0".into(),
             upstream,
             diagnostics,
+            ..ProxyConfig::default()
         },
         bus.clone(),
     )

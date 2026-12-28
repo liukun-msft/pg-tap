@@ -27,6 +27,7 @@ pub struct TapChunk {
     pub direction: Direction,
     pub bytes: Bytes,
     pub at: Instant,
+    pub injected_fault: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +94,7 @@ pub struct ConnectionTap {
     next_tx_id: u64,
     query_seq: u64,
     n_plus_one: NPlusOneDetector,
+    pending_injected_fault: Option<String>,
 }
 
 impl ConnectionTap {
@@ -121,10 +123,14 @@ impl ConnectionTap {
             next_tx_id: 1,
             query_seq: 0,
             n_plus_one,
+            pending_injected_fault: None,
         }
     }
 
     pub fn feed(&mut self, chunk: TapChunk) {
+        if chunk.injected_fault.is_some() {
+            self.pending_injected_fault = chunk.injected_fault;
+        }
         match chunk.direction {
             Direction::FrontendToBackend => self.feed_frontend(&chunk.bytes, chunk.at),
             Direction::BackendToFrontend => self.feed_backend(&chunk.bytes, chunk.at),
@@ -492,7 +498,7 @@ impl ConnectionTap {
             in_transaction,
             tx_id,
             is_slow,
-            injected_fault: None,
+            injected_fault: self.pending_injected_fault.take(),
         };
 
         let slow_alert = check_slow_query(&record, self.config.slow_ms);

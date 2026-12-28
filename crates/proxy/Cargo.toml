@@ -16,17 +16,23 @@ name = "pg-tap"
 path = "src/main.rs"
 
 [dependencies]
-pgwire-codec = { path = "../pgwire-codec", version = "0.1.0" }
+pgwire-codec = { path = "../pgwire-codec", version = "0.2.0" }
 bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
+rand.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tokio-postgres.workspace = true
 tempfile.workspace = true
