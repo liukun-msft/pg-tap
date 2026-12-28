@@ -1,0 +1,32 @@
+[package]
+name = "pg-tap"
+description = "Zero-intrusion PostgreSQL wire-protocol debugging proxy with real-time TUI, slow query, N+1 detection, bind parameter reconstruction, and transaction latency tracking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "pg-tap"
+path = "src/main.rs"
+
+[dependencies]
+pgwire-codec = { path = "../pgwire-codec", version = "0.1.0" }
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio-postgres.workspace = true
+tempfile.workspace = true

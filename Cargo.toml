@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pgwire-codec",
+    "crates/proxy",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["Kun Liu <liuku@microsoft.com>"]
+license = "MIT"
+repository = "https://github.com/liukun-msft/pg-tap"
+homepage = "https://github.com/liukun-msft/pg-tap"
+keywords = ["postgresql", "proxy", "wire-protocol", "debugging", "tui"]
+categories = ["database", "development-tools::debugging", "command-line-utilities"]
+
+[workspace.dependencies]
+bytes = "1.10"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+chrono = { version = "0.4", features = ["serde"] }
+proptest = "1.6"
+tokio-postgres = "0.7"
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2"
+webpki-roots = "0.26"
+rcgen = "0.13"
+rand = "0.8"
+ratatui = "0.29"
+crossterm = "0.28"
+tempfile = "3.17"
+toml = "0.8"
