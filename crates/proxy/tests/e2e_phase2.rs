@@ -44,6 +44,7 @@ async fn e2e_record_jsonl_and_offline_analyze_with_ci_gates() {
                 n_plus_one_threshold: 4,
                 n_plus_one_window_ms: 2000,
                 redact: false,
+                ..DiagnosticConfig::default()
             },
             ..ProxyConfig::default()
         },
@@ -244,6 +245,7 @@ async fn e2e_client_tls_termination_and_upstream_tls_upgrade() {
                 upstream_tls_insecure: false,
                 upstream_server_name: Some("localhost".into()),
             },
+            ..ProxyConfig::default()
         },
         bus.clone(),
     )

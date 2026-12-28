@@ -15,6 +15,10 @@ pub struct DiagnosticConfig {
     pub n_plus_one_threshold: usize,
     /// Sliding window (ms) for N+1 detection on non-transactional bursts.
     pub n_plus_one_window_ms: u64,
+    /// Active watchdog threshold (ms) for open idle transactions (`0` disables).
+    pub idle_in_tx_ms: u64,
+    /// Row-count threshold for flagging large unpaginated result sets (`0` disables).
+    pub large_result_rows: u64,
     /// Whether to redact sensitive literal/bound parameter values.
     pub redact: bool,
 }
@@ -25,9 +29,35 @@ impl Default for DiagnosticConfig {
             slow_ms: 100,
             n_plus_one_threshold: 5,
             n_plus_one_window_ms: 2_000,
+            idle_in_tx_ms: 5_000,
+            large_result_rows: 1_000,
             redact: false,
         }
     }
+}
+
+/// Evaluate lightweight SQL anti-pattern & result-size hints for a completed query.
+pub fn evaluate_query_hints(fingerprint: &str, rows: u64, large_result_rows: u64) -> Vec<String> {
+    let mut hints = Vec::new();
+    let upper = fingerprint.trim().to_ascii_uppercase();
+
+    if upper.starts_with("SELECT *")
+        || upper.starts_with("SELECT DISTINCT *")
+        || upper.contains("SELECT *,")
+    {
+        hints.push("SELECT_STAR".into());
+    }
+
+    if (upper.starts_with("UPDATE ") || upper.starts_with("DELETE ")) && !upper.contains(" WHERE ")
+    {
+        hints.push("UNBOUNDED_DML".into());
+    }
+
+    if large_result_rows > 0 && rows >= large_result_rows {
+        hints.push(format!("LARGE_RESULT_SET({rows} rows)"));
+    }
+
+    hints
 }
 
 /// Summary statistics for a single normalized SQL fingerprint.
@@ -345,7 +375,21 @@ mod tests {
             tx_id,
             is_slow: duration_ms >= 100.0,
             injected_fault: None,
+            hints: vec![],
         }
+    }
+
+    #[test]
+    fn evaluates_sql_anti_pattern_hints() {
+        let h1 = evaluate_query_hints("SELECT * FROM users WHERE id = ?", 1, 1000);
+        assert!(h1.contains(&"SELECT_STAR".to_owned()));
+
+        let h2 = evaluate_query_hints("DELETE FROM sessions", 5000, 1000);
+        assert!(h2.contains(&"UNBOUNDED_DML".to_owned()));
+        assert!(h2.iter().any(|h| h.starts_with("LARGE_RESULT_SET")));
+
+        let h3 = evaluate_query_hints("UPDATE users SET active = ? WHERE id = ?", 1, 1000);
+        assert!(h3.is_empty());
     }
 
     #[test]

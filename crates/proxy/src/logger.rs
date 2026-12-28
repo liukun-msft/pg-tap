@@ -47,8 +47,13 @@ fn print_event(event: &TapEvent) {
             } else {
                 format!("OK rows={} bytes={}", q.rows, q.result_bytes)
             };
+            let hints_tag = if q.hints.is_empty() {
+                String::new()
+            } else {
+                format!(" [HINTS: {}]", q.hints.join(", "))
+            };
             println!(
-                "[conn#{} #{}{tx_tag}]{slow_tag} {:>7.2}ms | {status} | {}",
+                "[conn#{} #{}{tx_tag}]{slow_tag}{hints_tag} {:>7.2}ms | {status} | {}",
                 q.conn_id, q.seq, q.duration_ms, q.rendered_sql
             );
         }
@@ -96,6 +101,22 @@ fn print_event(event: &TapEvent) {
             conn_id, summary, ..
         } => {
             println!("[conn#{conn_id}] NOTICE: {summary}");
+        }
+        TapEvent::Notification {
+            conn_id,
+            pid,
+            channel,
+            payload,
+            ..
+        } => {
+            println!("[conn#{conn_id}] NOTIFY[{channel}] (pid={pid}): {payload}");
+        }
+        TapEvent::CancelRequested {
+            conn_id,
+            target_pid,
+            ..
+        } => {
+            println!("[conn#{conn_id}] CANCEL_REQUEST target_pid={target_pid}");
         }
         TapEvent::ProtocolWarning {
             conn_id,

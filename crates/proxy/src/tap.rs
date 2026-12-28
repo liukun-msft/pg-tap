@@ -8,7 +8,9 @@ use pgwire_codec::{
     FrontendMessage, StartupFrame, TransactionStatus, DEFAULT_MAX_MESSAGE_SIZE,
 };
 
-use crate::diagnostics::{check_slow_query, DiagnosticConfig, NPlusOneDetector};
+use crate::diagnostics::{
+    check_slow_query, evaluate_query_hints, DiagnosticConfig, NPlusOneDetector,
+};
 use crate::event::{EventBus, QueryError, QueryProtocol, QueryRecord, TapEvent, TransactionRecord};
 use crate::sql_utils::{
     fingerprint_sql, parse_command_tag_rows, render_sql_with_params, BoundParam,
@@ -65,6 +67,7 @@ struct ActiveTransaction {
     had_error: bool,
     rolled_back: bool,
     max_idle_ms: f64,
+    idle_alerted_for_activity: bool,
 }
 
 /// Per-connection Sans-IO PostgreSQL protocol observer & diagnostic state machine.
@@ -134,6 +137,35 @@ impl ConnectionTap {
         match chunk.direction {
             Direction::FrontendToBackend => self.feed_frontend(&chunk.bytes, chunk.at),
             Direction::BackendToFrontend => self.feed_backend(&chunk.bytes, chunk.at),
+        }
+    }
+
+    /// Periodically invoked by the observer task to catch open transactions sitting idle.
+    pub fn check_idle_transaction(&mut self, now: Instant) {
+        let threshold_ms = self.config.idle_in_tx_ms;
+        if threshold_ms == 0 || !self.in_flight.is_empty() {
+            return;
+        }
+        if let Some(tx) = &mut self.active_tx {
+            let idle_ms = now
+                .saturating_duration_since(tx.last_activity_at)
+                .as_secs_f64()
+                * 1000.0;
+            if idle_ms > tx.max_idle_ms {
+                tx.max_idle_ms = idle_ms;
+            }
+            if !tx.idle_alerted_for_activity && idle_ms >= threshold_ms as f64 {
+                tx.idle_alerted_for_activity = true;
+                self.bus.publish(TapEvent::IdleInTransactionAlert {
+                    conn_id: self.conn_id,
+                    tx_id: tx.tx_id,
+                    user: self.user.clone(),
+                    database: self.database.clone(),
+                    idle_ms,
+                    query_count: tx.query_count,
+                    timestamp: Utc::now(),
+                });
+            }
         }
     }
 
@@ -226,7 +258,13 @@ impl ConnectionTap {
                 StartupFrame::SslRequest | StartupFrame::GssEncRequest => {
                     self.be_decoder.expect_ssl_response();
                 }
-                StartupFrame::CancelRequest { .. } => {}
+                StartupFrame::CancelRequest { pid, .. } => {
+                    self.bus.publish(TapEvent::CancelRequested {
+                        conn_id: self.conn_id,
+                        target_pid: pid,
+                        timestamp: Utc::now(),
+                    });
+                }
             },
             FrontendFrame::Message(msg) => self.on_frontend_message(msg, at),
         }
@@ -242,6 +280,7 @@ impl ConnectionTap {
                 tx.max_idle_ms = gap_ms;
             }
             tx.last_activity_at = at;
+            tx.idle_alerted_for_activity = false;
         }
 
         match msg {
@@ -429,10 +468,22 @@ impl ConnectionTap {
                 // Clear any leftover queries that never received CommandComplete (e.g. skipped after pipeline error).
                 self.in_flight.clear();
             }
+            BackendMessage::NotificationResponse {
+                pid,
+                channel,
+                payload,
+            } => {
+                self.bus.publish(TapEvent::Notification {
+                    conn_id: self.conn_id,
+                    pid,
+                    channel,
+                    payload,
+                    timestamp: Utc::now(),
+                });
+            }
             BackendMessage::Authentication(_)
             | BackendMessage::BackendKeyData { .. }
             | BackendMessage::RowDescription(_)
-            | BackendMessage::NotificationResponse { .. }
             | BackendMessage::ParseComplete
             | BackendMessage::BindComplete
             | BackendMessage::CloseComplete
@@ -477,6 +528,8 @@ impl ConnectionTap {
             None => (self.tx_status != TransactionStatus::Idle, None),
         };
 
+        let hints = evaluate_query_hints(&q.fingerprint, rows, self.config.large_result_rows);
+
         let record = QueryRecord {
             conn_id: self.conn_id,
             seq: self.query_seq,
@@ -499,6 +552,7 @@ impl ConnectionTap {
             tx_id,
             is_slow,
             injected_fault: self.pending_injected_fault.take(),
+            hints,
         };
 
         let slow_alert = check_slow_query(&record, self.config.slow_ms);
@@ -529,6 +583,7 @@ impl ConnectionTap {
                     had_error: false,
                     rolled_back: false,
                     max_idle_ms: 0.0,
+                    idle_alerted_for_activity: false,
                 });
                 self.bus.publish(TapEvent::TransactionStateChanged {
                     conn_id: self.conn_id,

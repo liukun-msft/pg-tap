@@ -345,6 +345,7 @@ mod tests {
                 tx_id: None,
                 is_slow: true,
                 injected_fault: None,
+                hints: vec![],
             })),
             TapEvent::QueryCompleted(Box::new(QueryRecord {
                 conn_id: 1,
@@ -373,6 +374,7 @@ mod tests {
                 tx_id: None,
                 is_slow: false,
                 injected_fault: None,
+                hints: vec![],
             })),
             TapEvent::NPlusOneAlert(NPlusOneAlert {
                 conn_id: 1,

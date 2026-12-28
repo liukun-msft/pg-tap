@@ -2,7 +2,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use chrono::Utc;
@@ -12,7 +12,7 @@ use pgwire_codec::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex, Semaphore};
 use tracing::{debug, warn};
 
 use crate::diagnostics::DiagnosticConfig;
@@ -26,6 +26,7 @@ use crate::tls::{server_name_for_upstream, ProxyStream, TlsContext, TlsOptions};
 pub struct ProxyConfig {
     pub listen: String,
     pub upstream: String,
+    pub max_connections: usize,
     pub diagnostics: DiagnosticConfig,
     pub fault: FaultConfig,
     pub tls: TlsOptions,
@@ -36,6 +37,7 @@ impl Default for ProxyConfig {
         Self {
             listen: "127.0.0.1:5433".into(),
             upstream: "127.0.0.1:5432".into(),
+            max_connections: 1024,
             diagnostics: DiagnosticConfig::default(),
             fault: FaultConfig::default(),
             tls: TlsOptions::default(),
@@ -51,6 +53,7 @@ pub struct ProxyServer {
     tls_ctx: Arc<TlsContext>,
     bus: EventBus,
     next_conn_id: Arc<AtomicU64>,
+    conn_limit: Arc<Semaphore>,
 }
 
 impl ProxyServer {
@@ -58,6 +61,7 @@ impl ProxyServer {
         let tls_ctx = TlsContext::from_options(&config.tls)?;
         let listener = TcpListener::bind(&config.listen).await?;
         let local_addr = listener.local_addr()?;
+        let limit = config.max_connections.max(1);
         Ok(Self {
             listener,
             local_addr,
@@ -65,6 +69,7 @@ impl ProxyServer {
             tls_ctx: Arc::new(tls_ctx),
             bus,
             next_conn_id: Arc::new(AtomicU64::new(1)),
+            conn_limit: Arc::new(Semaphore::new(limit)),
         })
     }
 
@@ -72,8 +77,10 @@ impl ProxyServer {
         self.local_addr
     }
 
-    /// Run accept loop until `shutdown` signal becomes `true`.
+    /// Run accept loop until `shutdown` signal becomes `true`, then drain active connections gracefully.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> io::Result<()> {
+        let mut active_tasks = tokio::task::JoinSet::new();
+
         loop {
             tokio::select! {
                 _ = shutdown.changed() => {
@@ -81,13 +88,20 @@ impl ProxyServer {
                         break;
                     }
                 }
+                Some(_) = active_tasks.join_next(), if !active_tasks.is_empty() => {}
                 accept_res = self.listener.accept() => {
                     let (client, peer_addr) = accept_res?;
+                    let Ok(permit) = Arc::clone(&self.conn_limit).try_acquire_owned() else {
+                        warn!(%peer_addr, max = self.config.max_connections, "max_connections reached; rejecting client");
+                        drop(client);
+                        continue;
+                    };
                     let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
                     let config = Arc::clone(&self.config);
                     let tls_ctx = Arc::clone(&self.tls_ctx);
                     let bus = self.bus.clone();
-                    tokio::spawn(async move {
+                    active_tasks.spawn(async move {
+                        let _permit = permit;
                         if let Err(err) =
                             handle_connection(conn_id, client, peer_addr, config, tls_ctx, bus).await
                         {
@@ -97,6 +111,15 @@ impl ProxyServer {
                 }
             }
         }
+
+        // Briefly wait for in-flight connections to finish flushing observer events cleanly.
+        let drain_deadline = Duration::from_millis(500);
+        let _ = tokio::time::timeout(drain_deadline, async {
+            while active_tasks.join_next().await.is_some() {}
+        })
+        .await;
+        active_tasks.abort_all();
+
         Ok(())
     }
 }
@@ -257,13 +280,32 @@ async fn handle_connection(
         ProxyStream::Plain(raw_upstream)
     };
 
-    // Step 3: Spawn decoupled non-blocking protocol observer.
+    // Step 3: Spawn decoupled non-blocking protocol observer with active Idle-in-Transaction watchdog.
     let (tap_tx, mut tap_rx) = mpsc::channel::<TapChunk>(2048);
+    let idle_tx_ms = config.diagnostics.idle_in_tx_ms;
     let mut tap = ConnectionTap::new(conn_id, config.diagnostics.clone(), bus.clone());
 
     let observer_handle = tokio::spawn(async move {
-        while let Some(chunk) = tap_rx.recv().await {
-            tap.feed(chunk);
+        let tick_ms = if idle_tx_ms > 0 {
+            (idle_tx_ms / 4).clamp(25, 1000)
+        } else {
+            1000
+        };
+        let mut watchdog = tokio::time::interval(Duration::from_millis(tick_ms));
+        watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                maybe_chunk = tap_rx.recv() => {
+                    match maybe_chunk {
+                        Some(chunk) => tap.feed(chunk),
+                        None => break,
+                    }
+                }
+                _ = watchdog.tick(), if idle_tx_ms > 0 => {
+                    tap.check_idle_transaction(Instant::now());
+                }
+            }
         }
         tap.finish(Instant::now());
     });

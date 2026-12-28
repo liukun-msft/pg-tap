@@ -65,9 +65,11 @@ psql "postgres://postgres:postgres@127.0.0.1:5433/appdb"
 - **SQL Fingerprinting**: Normalizes literals, `$N` placeholders, comments, and `IN (?, ?, ...)` lists into canonical templates (`SELECT * FROM orders WHERE user_id = ?`).
 - **Slow Query Detection**: Flags queries exceeding `--slow-ms` (default `100ms`) and tracks P50 / P95 / P99 latencies per fingerprint and globally.
 - **Automatic N+1 Detection**: Detects bursts of repeated normalized queries on the same connection within a transaction or sliding window (`--n-plus-one-threshold`, `--n-plus-one-window-ms`).
-- **Transaction Lifecycle Tracking**: Tracks `ReadyForQuery` (`I -> T -> I/E`) transitions, total duration, query count, commit vs. rollback, and max idle time inside transactions.
+- **Transaction Lifecycle & Idle-in-Transaction Watchdog**: Tracks `ReadyForQuery` (`I -> T -> I/E`) transitions, total duration, query count, commit vs. rollback, and runs a proactive watchdog (`--idle-in-tx-ms`, default `5000ms`) that fires real-time alerts whenever an open transaction sits idle.
+- **SQL Anti-Pattern & Large Result Hints**: Automatically flags `SELECT *`, `UPDATE`/`DELETE` without a `WHERE` clause (`UNBOUNDED_DML`), and large unpaginated result sets (`--large-rows`, default `1000`).
 - **Fault Injection**: Test application retry and fallback behavior locally via `--inject-delay-ms 20..120` and `--inject-error-rate 0.1 --inject-error-code 40001`.
 - **Optional TLS**: Terminate client TLS (`--tls-cert`, `--tls-key`) and/or upgrade upstream connections (`--upstream-tls`, `--upstream-ca`, `--upstream-tls-insecure`) while still observing decrypted SQL traffic.
+- **Declarative Config & Production Limits**: Load settings from `pg-tap.toml` (`--config`, generate via `pg-tap init-config`) with CLI flag override precedence and `--max-connections` protection.
 
 ---
 
@@ -104,6 +106,12 @@ pg-tap analyze traffic.jsonl \
 
 # Or emit machine-readable JSON
 pg-tap analyze traffic.jsonl --json
+
+# Compare baseline (main) vs candidate (PR) recordings for P99 & N+1 regressions
+pg-tap diff baseline.jsonl candidate.jsonl \
+  --regression-pct 20 \
+  --min-delta-ms 5 \
+  --fail-on-regression
 ```
 
 ---
@@ -112,11 +120,15 @@ pg-tap analyze traffic.jsonl --json
 
 ```text
 pg-tap proxy [OPTIONS]
+  --config <PATH>                   Load TOML configuration file (CLI flags override)
   --listen <ADDR>                   Local listen address [default: 127.0.0.1:5433]
   --upstream <ADDR>                 Upstream PostgreSQL address [default: 127.0.0.1:5432]
+  --max-connections <N>             Max concurrent proxied connections [default: 1024]
   --slow-ms <MS>                    Slow query threshold in ms [default: 100]
   --n-plus-one-threshold <N>        Repeated fingerprint count to trigger N+1 [default: 5]
   --n-plus-one-window-ms <MS>       Sliding window for N+1 detection [default: 2000]
+  --idle-in-tx-ms <MS>              Idle-in-transaction watchdog threshold [default: 5000]
+  --large-rows <N>                  Large result set warning threshold [default: 1000]
   --tui                             Launch interactive Ratatui dashboard
   --redact                          Redact literal and bind values
   --record <PATH>                   Record all events to a JSONL file
@@ -136,6 +148,14 @@ pg-tap analyze <PATH.JSONL> [OPTIONS]
   --fail-on-n-plus-one              Fail (exit 2) if any N+1 alert exists
   --max-p99-ms <MS>                 Fail (exit 2) if global P99 exceeds limit
   --max-errors <N>                  Fail (exit 2) if total errors exceed limit
+
+pg-tap diff <BASELINE.JSONL> <CANDIDATE.JSONL> [OPTIONS]
+  --regression-pct <PCT>            P99 % increase threshold [default: 20.0]
+  --min-delta-ms <MS>               Minimum absolute P99 increase in ms [default: 5.0]
+  --json                            Output structured JSON diff report
+  --fail-on-regression              Fail (exit 2) on P99 regression or new N+1
+
+pg-tap init-config [--output pg-tap.toml] [--force]
 ```
 
 ---

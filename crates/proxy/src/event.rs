@@ -52,6 +52,8 @@ pub struct QueryRecord {
     pub is_slow: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub injected_fault: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 /// Alert emitted when a query exceeds the configured slow threshold.
@@ -143,6 +145,18 @@ pub enum TapEvent {
     Notice {
         conn_id: u64,
         summary: String,
+        timestamp: DateTime<Utc>,
+    },
+    Notification {
+        conn_id: u64,
+        pid: i32,
+        channel: String,
+        payload: String,
+        timestamp: DateTime<Utc>,
+    },
+    CancelRequested {
+        conn_id: u64,
+        target_pid: i32,
         timestamp: DateTime<Utc>,
     },
     ProtocolWarning {

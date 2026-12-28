@@ -1,6 +1,7 @@
 [package]
 name = "pgwire-codec"
 description = "Sans-IO PostgreSQL Wire Protocol v3.0 incremental frame parser and message model"
+readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

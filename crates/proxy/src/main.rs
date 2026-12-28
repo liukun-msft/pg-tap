@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -6,6 +7,8 @@ use tracing_subscriber::EnvFilter;
 
 use pg_tap::analyzer::{analyze_jsonl_file, evaluate_gates, format_report_text};
 use pg_tap::cli::{Cli, Command};
+use pg_tap::config::SAMPLE_CONFIG_TOML;
+use pg_tap::diff::{diff_jsonl_files, format_diff_text};
 use pg_tap::event::EventBus;
 use pg_tap::logger::run_console_logger;
 use pg_tap::proxy::ProxyServer;
@@ -24,9 +27,62 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Analyze(args)) => run_analyze(args),
-        Some(Command::Proxy(args)) => run_proxy(args).await,
+        Some(Command::Diff(args)) => run_diff(args),
+        Some(Command::InitConfig(args)) => run_init_config(args),
+        Some(Command::Proxy(args)) => run_proxy(*args).await,
         None => run_proxy(cli.proxy_args).await,
     }
+}
+
+fn run_init_config(args: pg_tap::cli::InitConfigArgs) -> ExitCode {
+    let path = Path::new(&args.output);
+    if path.exists() && !args.force {
+        eprintln!(
+            "error: '{}' already exists (pass --force to overwrite)",
+            args.output
+        );
+        return ExitCode::from(1);
+    }
+    if let Err(err) = std::fs::write(path, SAMPLE_CONFIG_TOML) {
+        eprintln!("error: failed to write '{}': {err}", args.output);
+        return ExitCode::from(1);
+    }
+    println!("Wrote starter configuration to {}", args.output);
+    ExitCode::SUCCESS
+}
+
+fn run_diff(args: pg_tap::cli::DiffArgs) -> ExitCode {
+    let report = match diff_jsonl_files(
+        &args.baseline,
+        &args.candidate,
+        args.regression_pct,
+        args.min_delta_ms,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("error: failed to diff recordings: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if args.json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(err) => {
+                eprintln!("error: failed to serialize diff report: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        print!("{}", format_diff_text(&report));
+    }
+
+    if args.fail_on_regression && report.has_regression {
+        eprintln!("CI gate failed: performance or N+1 regression detected (--fail-on-regression)");
+        return ExitCode::from(2);
+    }
+
+    ExitCode::SUCCESS
 }
 
 fn run_analyze(args: pg_tap::cli::AnalyzeArgs) -> ExitCode {
@@ -62,9 +118,17 @@ fn run_analyze(args: pg_tap::cli::AnalyzeArgs) -> ExitCode {
 }
 
 async fn run_proxy(args: pg_tap::cli::ProxyArgs) -> ExitCode {
-    let use_tui = args.tui;
-    let record_path = args.record.clone();
-    let config = args.into_proxy_config();
+    let resolved = match args.resolve() {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("error: invalid configuration: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let use_tui = resolved.tui;
+    let record_path = resolved.record;
+    let config = resolved.config;
     let bus = EventBus::default();
 
     let recorder_handle = match &record_path {

@@ -56,6 +56,7 @@ async fn e2e_startup_simple_extended_params_tx_error_slow_and_n_plus_one() {
             n_plus_one_threshold: 5,
             n_plus_one_window_ms: 2000,
             redact: false,
+            ..DiagnosticConfig::default()
         },
     )
     .await;
@@ -204,6 +205,7 @@ async fn e2e_concurrent_connections_and_redaction() {
             n_plus_one_threshold: 10,
             n_plus_one_window_ms: 2000,
             redact: true,
+            ..DiagnosticConfig::default()
         },
     )
     .await;

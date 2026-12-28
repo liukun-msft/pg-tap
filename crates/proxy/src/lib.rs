@@ -1,6 +1,8 @@
 pub mod analyzer;
 pub mod cli;
+pub mod config;
 pub mod diagnostics;
+pub mod diff;
 pub mod event;
 pub mod fault;
 pub mod logger;

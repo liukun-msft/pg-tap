@@ -328,7 +328,10 @@ impl TuiApp {
                     timestamp: timestamp.format("%H:%M:%S").to_string(),
                 });
             }
-            TapEvent::Notice { .. } | TapEvent::ProtocolWarning { .. } => {}
+            TapEvent::Notice { .. }
+            | TapEvent::Notification { .. }
+            | TapEvent::CancelRequested { .. }
+            | TapEvent::ProtocolWarning { .. } => {}
         }
     }
 
@@ -801,6 +804,17 @@ impl TuiApp {
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::raw(param_str),
+                ]));
+            }
+            if !q.hints.is_empty() {
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        "Hints:             ",
+                        Style::default()
+                            .fg(Color::Magenta)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(q.hints.join(", "), Style::default().fg(Color::LightMagenta)),
                 ]));
             }
             if let Some(err) = &q.error {
@@ -1341,6 +1355,7 @@ mod tests {
             tx_id: Some(1),
             is_slow: true,
             injected_fault: None,
+            hints: vec!["SELECT_STAR".into()],
         })));
         app.apply_event(TapEvent::NPlusOneAlert(NPlusOneAlert {
             conn_id: 1,
