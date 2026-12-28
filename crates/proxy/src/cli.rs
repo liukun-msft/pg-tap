@@ -50,6 +50,10 @@ pub struct ProxyArgs {
     #[arg(long, default_value_t = 2000)]
     pub n_plus_one_window_ms: u64,
 
+    /// Launch the interactive real-time Ratatui TUI dashboard.
+    #[arg(long, default_value_t = false)]
+    pub tui: bool,
+
     /// Redact literal values and bind parameters in rendered SQL, logs, and recordings.
     #[arg(long, default_value_t = false)]
     pub redact: bool,

@@ -530,17 +530,36 @@ impl ConnectionTap {
                     rolled_back: false,
                     max_idle_ms: 0.0,
                 });
+                self.bus.publish(TapEvent::TransactionStateChanged {
+                    conn_id: self.conn_id,
+                    tx_id: Some(tx_id),
+                    status: new_status.as_char(),
+                    timestamp: Utc::now(),
+                });
             }
             (TransactionStatus::InTransaction, TransactionStatus::FailedTransaction) => {
+                let tx_id = self.active_tx.as_ref().map(|t| t.tx_id);
                 if let Some(tx) = &mut self.active_tx {
                     tx.had_error = true;
                     tx.last_activity_at = at;
                 }
+                self.bus.publish(TapEvent::TransactionStateChanged {
+                    conn_id: self.conn_id,
+                    tx_id,
+                    status: new_status.as_char(),
+                    timestamp: Utc::now(),
+                });
             }
             (
                 TransactionStatus::InTransaction | TransactionStatus::FailedTransaction,
                 TransactionStatus::Idle,
             ) => {
+                self.bus.publish(TapEvent::TransactionStateChanged {
+                    conn_id: self.conn_id,
+                    tx_id: None,
+                    status: new_status.as_char(),
+                    timestamp: Utc::now(),
+                });
                 if let Some(tx) = self.active_tx.take() {
                     let duration_ms =
                         at.saturating_duration_since(tx.started_at).as_secs_f64() * 1000.0;

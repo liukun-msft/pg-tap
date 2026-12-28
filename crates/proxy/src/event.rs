@@ -124,6 +124,13 @@ pub enum TapEvent {
     SlowQueryAlert(SlowQueryAlert),
     NPlusOneAlert(NPlusOneAlert),
     TransactionCompleted(TransactionRecord),
+    TransactionStateChanged {
+        conn_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tx_id: Option<u64>,
+        status: char,
+        timestamp: DateTime<Utc>,
+    },
     IdleInTransactionAlert {
         conn_id: u64,
         tx_id: u64,

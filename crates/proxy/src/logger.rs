@@ -105,6 +105,6 @@ fn print_event(event: &TapEvent) {
         } => {
             eprintln!("[conn#{conn_id}] WARN ({direction}): {message}");
         }
-        TapEvent::ConnectionOpened { .. } => {}
+        TapEvent::ConnectionOpened { .. } | TapEvent::TransactionStateChanged { .. } => {}
     }
 }

@@ -10,6 +10,7 @@ use pg_tap::event::EventBus;
 use pg_tap::logger::run_console_logger;
 use pg_tap::proxy::ProxyServer;
 use pg_tap::recorder::{run_jsonl_recorder, JsonlRecorder};
+use pg_tap::tui::{run_tui, TuiApp};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -61,6 +62,7 @@ fn run_analyze(args: pg_tap::cli::AnalyzeArgs) -> ExitCode {
 }
 
 async fn run_proxy(args: pg_tap::cli::ProxyArgs) -> ExitCode {
+    let use_tui = args.tui;
     let record_path = args.record.clone();
     let config = args.into_proxy_config();
     let bus = EventBus::default();
@@ -84,55 +86,82 @@ async fn run_proxy(args: pg_tap::cli::ProxyArgs) -> ExitCode {
         }
     };
 
-    println!(
-        "pg-tap listening on {} -> upstream {} (slow >= {}ms, N+1 >= {} in {}ms{}{}{}{})",
-        server.local_addr(),
-        config.upstream,
-        config.diagnostics.slow_ms,
-        config.diagnostics.n_plus_one_threshold,
-        config.diagnostics.n_plus_one_window_ms,
-        if config.diagnostics.redact {
-            ", redact=ON"
-        } else {
-            ""
-        },
-        if let Some(p) = &record_path {
-            format!(", record={p}")
-        } else {
-            String::new()
-        },
-        if config.fault.is_enabled() {
-            format!(
-                ", fault(delay={:?}, err_rate={:.0}%)",
-                config.fault.delay,
-                config.fault.error_rate * 100.0
-            )
-        } else {
-            String::new()
-        },
-        if config.tls.client_cert.is_some() || config.tls.upstream_tls {
-            ", tls=ON"
-        } else {
-            ""
-        }
-    );
-
-    let logger_handle = tokio::spawn(run_console_logger(bus.subscribe()));
+    let listen_addr = server.local_addr().to_string();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = shutdown_tx.send(true);
-        }
-    });
+    if use_tui {
+        let app = TuiApp::new(
+            listen_addr,
+            config.upstream.clone(),
+            config.diagnostics.slow_ms,
+        );
+        let tui_rx = bus.subscribe();
+        let tui_shutdown = shutdown_tx.clone();
+        let server_handle = tokio::spawn(server.run(shutdown_rx));
 
-    if let Err(err) = server.run(shutdown_rx).await {
-        eprintln!("error: proxy stopped with error: {err}");
-        return ExitCode::from(1);
+        if let Err(err) = run_tui(app, tui_rx, tui_shutdown).await {
+            eprintln!("error: TUI exited with error: {err}");
+            let _ = shutdown_tx.send(true);
+            let _ = server_handle.await;
+            return ExitCode::from(1);
+        }
+
+        let _ = shutdown_tx.send(true);
+        let _ = server_handle.await;
+    } else {
+        println!(
+            "pg-tap listening on {listen_addr} -> upstream {} (slow >= {}ms, N+1 >= {} in {}ms{}{}{}{})",
+            config.upstream,
+            config.diagnostics.slow_ms,
+            config.diagnostics.n_plus_one_threshold,
+            config.diagnostics.n_plus_one_window_ms,
+            if config.diagnostics.redact {
+                ", redact=ON"
+            } else {
+                ""
+            },
+            if let Some(p) = &record_path {
+                format!(", record={p}")
+            } else {
+                String::new()
+            },
+            if config.fault.is_enabled() {
+                format!(
+                    ", fault(delay={:?}, err_rate={:.0}%)",
+                    config.fault.delay,
+                    config.fault.error_rate * 100.0
+                )
+            } else {
+                String::new()
+            },
+            if config.tls.client_cert.is_some() || config.tls.upstream_tls {
+                ", tls=ON"
+            } else {
+                ""
+            }
+        );
+
+        let logger_handle = tokio::spawn(run_console_logger(bus.subscribe()));
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                let _ = shutdown_tx.send(true);
+            }
+        });
+
+        if let Err(err) = server.run(shutdown_rx).await {
+            eprintln!("error: proxy stopped with error: {err}");
+            return ExitCode::from(1);
+        }
+
+        drop(bus);
+        let _ = logger_handle.await;
+        if let Some(h) = recorder_handle {
+            let _ = h.await;
+        }
+        return ExitCode::SUCCESS;
     }
 
     drop(bus);
-    let _ = logger_handle.await;
     if let Some(h) = recorder_handle {
         let _ = h.await;
     }

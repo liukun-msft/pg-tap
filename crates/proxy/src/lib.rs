@@ -9,3 +9,4 @@ pub mod recorder;
 pub mod sql_utils;
 pub mod tap;
 pub mod tls;
+pub mod tui;
