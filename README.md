@@ -9,6 +9,8 @@
 
 Change **one port** in your PostgreSQL connection string (`5432` → `5433`) to inspect live ORM/driver traffic with zero code changes and zero heavy database log overhead.
 
+![pg-tap TUI demo](docs/demo.gif)
+
 ---
 
 ## Architecture
