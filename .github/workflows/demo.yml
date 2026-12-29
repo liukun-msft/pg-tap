@@ -1,0 +1,92 @@
+name: Record Demo GIF
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record-demo:
+    name: Render docs/demo.gif with VHS
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: demo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d demo"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release pg-tap binary
+        run: |
+          cargo build --release --bin pg-tap
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+
+      - name: Install Python PostgreSQL driver for demo traffic
+        run: |
+          python3 -m venv /tmp/demo-venv
+          /tmp/demo-venv/bin/pip install --quiet "psycopg[binary]"
+          echo "/tmp/demo-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Render docs/demo.gif with VHS
+        uses: charmbracelet/vhs-action@v3
+        with:
+          path: docs/demo.tape
+          install-fonts: 'true'
+
+      - name: Validate docs/demo.gif
+        run: |
+          if [ ! -s docs/demo.gif ]; then
+            echo "error: docs/demo.gif is missing or empty" >&2
+            exit 1
+          fi
+          SIZE=$(stat -c%s docs/demo.gif)
+          echo "Generated docs/demo.gif: ${SIZE} bytes ($((SIZE / 1024)) KiB)"
+          if [ "$SIZE" -lt 10000 ]; then
+            echo "error: docs/demo.gif looks unexpectedly small (${SIZE} bytes)" >&2
+            exit 1
+          fi
+          if [ "$SIZE" -gt 4194304 ]; then
+            echo "error: docs/demo.gif exceeds 4 MiB (${SIZE} bytes); reduce framerate or duration" >&2
+            exit 1
+          fi
+
+      - name: Upload demo GIF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pg-tap-demo-gif
+          path: docs/demo.gif
+
+      - name: Commit docs/demo.gif to main
+        run: |
+          rm -f session.jsonl
+          git config user.name "liukun-msft"
+          git config user.email "liuku@microsoft.com"
+          git add docs/demo.gif
+          if git diff --cached --quiet; then
+            echo "No changes to docs/demo.gif; skipping commit."
+            exit 0
+          fi
+          git commit -m "docs: add rendered TUI demo GIF (docs/demo.gif)"
+          git pull --rebase origin main
+          git push origin main

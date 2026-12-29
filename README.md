@@ -1,6 +1,7 @@
 # pg-tap
 
 [![CI](https://github.com/liukun-msft/pg-tap/actions/workflows/ci.yml/badge.svg)](https://github.com/liukun-msft/pg-tap/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/liukun-msft/pg-tap?label=release)](https://github.com/liukun-msft/pg-tap/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
 
@@ -46,10 +47,22 @@ flowchart LR
 
 ## Quick Start
 
-```bash
-# Build from source
-cargo install --path crates/proxy
+### Install
 
+```bash
+# Option 1: Download a prebuilt binary from GitHub Releases (Linux / macOS / Windows)
+# https://github.com/liukun-msft/pg-tap/releases/latest
+
+# Option 2: Install from Git with Cargo
+cargo install --git https://github.com/liukun-msft/pg-tap.git pg-tap
+
+# Option 3: Build from a local clone
+cargo install --path crates/proxy
+```
+
+### Run
+
+```bash
 # 1. Start pg-tap with real-time interactive TUI
 pg-tap proxy --listen 127.0.0.1:5433 --upstream 127.0.0.1:5432 --tui
 
@@ -164,6 +177,7 @@ pg-tap init-config [--output pg-tap.toml] [--force]
 
 Part of a family of Sans-IO Rust protocol engines & developer tools:
 
+- **[liukun-msft/pg-tap](https://github.com/liukun-msft/pg-tap)** — Zero-intrusion PostgreSQL wire-protocol debugging proxy & real-time TUI in Rust *(this repo)*
 - **[liukun-msft/mqtt-in-rust](https://github.com/liukun-msft/mqtt-in-rust)** — High-performance MQTT broker & Sans-IO codec in Rust
 - **[liukun-msft/amqp-in-rust](https://github.com/liukun-msft/amqp-in-rust)** — AMQP 0-9-1 broker & Sans-IO wire protocol codec in Rust
 
