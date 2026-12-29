@@ -10,55 +10,64 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - name: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
             archive: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binary
-        run: cargo build --release --package pg-tap --target ${{ matrix.target }}
 
-      - name: Package (Unix)
+      - name: Build & Package (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/pg-tap dist/
-          cp README.md LICENSE dist/
-          tar -czf "pg-tap-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C dist .
+          mkdir -p out
+          for target in ${{ matrix.targets }}; do
+            rustup target add "$target"
+            cargo build --release --package pg-tap --target "$target"
+            rm -rf dist && mkdir -p dist
+            cp "target/${target}/release/pg-tap" dist/
+            cp README.md LICENSE dist/
+            tar -czf "out/pg-tap-${{ github.ref_name }}-${target}.tar.gz" -C dist .
+          done
 
-      - name: Package (Windows)
+      - name: Build & Package (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\pg-tap.exe" dist\
-          Copy-Item README.md, LICENSE dist\
-          Compress-Archive -Path dist\* -DestinationPath "pg-tap-${{ github.ref_name }}-${{ matrix.target }}.zip"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          foreach ($target in "${{ matrix.targets }}".Split(' ')) {
+            rustup target add $target
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --release --package pg-tap --target $target
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue dist
+            New-Item -ItemType Directory -Force -Path dist | Out-Null
+            Copy-Item "target\${target}\release\pg-tap.exe" dist\
+            Copy-Item README.md, LICENSE dist\
+            Compress-Archive -Path dist\* -DestinationPath "out\pg-tap-${{ github.ref_name }}-${target}.zip"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pg-tap-${{ matrix.target }}
-          path: pg-tap-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive }}
+          name: pg-tap-${{ matrix.name }}
+          path: out/pg-tap-*
 
   publish:
     name: Create GitHub Release
